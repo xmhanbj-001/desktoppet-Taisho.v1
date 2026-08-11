@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 private let idlePhrases = [
     "明天就去把公司炸掉吧！",
@@ -38,7 +39,26 @@ private let idlePhrases = [
     "小怪兽打奥特曼～",
     "看我把公司干倒闭！",
     "开会不如去烤肉🍖",
-    "嗝儿——"
+    "嗝儿——",
+    "上班可以，工作不行！",
+    "让我看看今天该摸哪条鱼～",
+    "好的，收到，稍后遗忘。",
+    "开会十分钟，灵魂出走两小时。",
+    "这不是工位，这是爸爸关我禁闭的瓶子！",
+    "梦想还是要有的，比如明天不用上班。",
+    "认真工作一分钟，奖励自己摸鱼半小时。",
+    "这个项目很有前途，建议交给有前途的人。",
+    "工位坐得住，灵魂留不住！",
+    "塔一宿宣布：今天的工作全部留给明天！",
+    "老板才是怪兽吧！快去呼叫奥特曼！",
+    "🎵～炸完这栋，炸那栋～",
+    "我是外星人，外星人只需要捣蛋，不需要上班！",
+    "我可是唯一一只骑着奥特曼飞往太空的怪兽！",
+    "我不喜欢这里！都是班味儿！",
+    "你就是传说中的牛马吗？",
+    "为什么有的牛马在草原，有的在工位？",
+    "我讨厌学数学！",
+    "搞不定的就通通炸掉！"
 ]
 
 private let walkingPhrases = [
@@ -68,6 +88,11 @@ private func intervalFromEnvironment(_ name: String, fallback: TimeInterval) -> 
         return fallback
     }
     return value
+}
+
+private struct DesktopDestroyTarget {
+    let url: URL
+    let frame: NSRect?
 }
 
 final class CenteredTextFieldCell: NSTextFieldCell {
@@ -126,9 +151,22 @@ final class ComicBubbleView: NSView {
     }
 }
 
+final class ConfirmationButton: NSButton {
+    var onClick: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        onClick?()
+    }
+}
+
 final class PetView: NSView {
     private let bubble = ComicBubbleView()
     private let imageView = NSImageView()
+    private let confirmButton = ConfirmationButton(title: "没错", target: nil, action: nil)
+    private let rejectButton = ConfirmationButton(title: "不对", target: nil, action: nil)
     private var frames: [NSImage] = []
     private var idleFrames: [NSImage] = []
     private var rightFrames: [NSImage] = []
@@ -138,10 +176,13 @@ final class PetView: NSView {
     private var actionFrames: [String: [NSImage]] = [:]
     private var frameIndex = 0
     private var animationTimer: Timer?
+    private var repeatsCurrentAnimation = true
+    private var animationReachedEnd: (() -> Void)?
     private var isWalking = false
     private var dragStartOnScreen: NSPoint?
     private var windowStartOrigin: NSPoint?
     private var didDrag = false
+    private var handledConfirmationClick = false
     var onSpeakNow: (() -> Void)?
     var onTogglePause: (() -> Void)?
     var onWalkNow: (() -> Void)?
@@ -149,6 +190,9 @@ final class PetView: NSView {
     var onPetClick: (() -> Void)?
     var onInteraction: (() -> Void)?
     var onIntroduce: (() -> Void)?
+    var onDestroyFile: (() -> Void)?
+    var onConfirmDestroy: (() -> Void)?
+    var onRejectDestroy: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -162,6 +206,11 @@ final class PetView: NSView {
         imageView.animates = false
         addSubview(imageView)
 
+        configureConfirmationButton(confirmButton)
+        configureConfirmationButton(rejectButton)
+        confirmButton.onClick = { [weak self] in self?.confirmDestroySelection() }
+        rejectButton.onClick = { [weak self] in self?.rejectDestroySelection() }
+
         loadFrames()
         startAnimation()
     }
@@ -169,7 +218,31 @@ final class PetView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        isOpaquePetPixel(at: point) ? self : nil
+        for button in [confirmButton, rejectButton] where !button.isHidden && button.frame.contains(point) {
+            // Keep confirmation clicks in PetView. Borderless non-activating panels
+            // can otherwise consume an NSButton's first click before its action fires.
+            return self
+        }
+        return isOpaquePetPixel(at: point) ? self : nil
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    private func configureConfirmationButton(_ button: ConfirmationButton) {
+        button.isBordered = false
+        button.font = .systemFont(ofSize: 13, weight: .semibold)
+        button.contentTintColor = .black
+        button.wantsLayer = true
+        button.layer?.backgroundColor = NSColor.white.cgColor
+        button.layer?.cornerRadius = 14
+        button.layer?.borderWidth = 1.5
+        button.layer?.borderColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        button.layer?.shadowColor = NSColor.black.cgColor
+        button.layer?.shadowOpacity = 0.18
+        button.layer?.shadowRadius = 4
+        button.layer?.shadowOffset = CGSize(width: 0, height: -2)
+        button.isHidden = true
+        addSubview(button)
     }
 
     private func isOpaquePetPixel(at point: NSPoint) -> Bool {
@@ -211,6 +284,8 @@ final class PetView: NSView {
         super.layout()
         bubble.frame = NSRect(x: 12, y: 197, width: bounds.width - 24, height: 82)
         imageView.frame = NSRect(x: 112, y: 8, width: 196, height: 208)
+        confirmButton.frame = NSRect(x: bounds.midX - 70, y: 2, width: 62, height: 28)
+        rejectButton.frame = NSRect(x: bounds.midX + 8, y: 2, width: 62, height: 28)
     }
 
     private func loadFrames() {
@@ -232,7 +307,8 @@ final class PetView: NSView {
         }
         let actionSpecs = [
             ("waving", 4), ("jumping", 5), ("failed", 8),
-            ("waiting", 6), ("working", 6), ("review", 6)
+            ("waiting", 6), ("working", 6), ("review", 6),
+            ("point", 6), ("kick", 8)
         ]
         actionFrames = Dictionary(uniqueKeysWithValues: actionSpecs.compactMap { name, count in
             let loaded = (0..<count).compactMap { index in
@@ -248,13 +324,26 @@ final class PetView: NSView {
         animationTimer?.invalidate()
         animationTimer = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: true) { [weak self] _ in
             guard let self, !self.frames.isEmpty else { return }
-            self.frameIndex = (self.frameIndex + 1) % self.frames.count
+            if self.repeatsCurrentAnimation {
+                self.frameIndex = (self.frameIndex + 1) % self.frames.count
+            } else if self.frameIndex < self.frames.count - 1 {
+                self.frameIndex += 1
+            } else {
+                return
+            }
             self.imageView.image = self.frames[self.frameIndex]
             self.imageView.frame.origin.y = 8 + (self.isWalking && self.frameIndex % 2 == 0 ? 3 : 0)
+            if !self.repeatsCurrentAnimation, self.frameIndex == self.frames.count - 1 {
+                let completion = self.animationReachedEnd
+                self.animationReachedEnd = nil
+                completion?()
+            }
         }
     }
 
     func beginWalking(deltaX: CGFloat, deltaY: CGFloat) {
+        repeatsCurrentAnimation = true
+        animationReachedEnd = nil
         isWalking = true
         frameIndex = 0
         if abs(deltaY) > abs(deltaX) * 1.8 {
@@ -271,6 +360,8 @@ final class PetView: NSView {
     }
 
     func endWalking() {
+        repeatsCurrentAnimation = true
+        animationReachedEnd = nil
         isWalking = false
         frameIndex = 0
         frames = idleFrames
@@ -279,24 +370,72 @@ final class PetView: NSView {
     }
 
     func beginRandomAction() -> String? {
-        guard let selected = actionFrames.randomElement(), beginAction(named: selected.key) else { return nil }
-        return selected.key
+        let automaticNames = ["waving", "jumping", "failed", "waiting", "working", "review"]
+        guard let name = automaticNames.randomElement(), beginAction(named: name) else { return nil }
+        return name
     }
 
     @discardableResult
     func beginAction(named name: String) -> Bool {
         guard !isWalking, let selected = actionFrames[name], !selected.isEmpty else { return false }
+        repeatsCurrentAnimation = true
+        animationReachedEnd = nil
         frameIndex = 0
         frames = selected
         imageView.image = frames.first
         return true
     }
 
+    @discardableResult
+    func beginDestroyAction(named name: String, facingLeft: Bool) -> Bool {
+        guard beginAction(named: name) else { return false }
+        // Mirror the bitmap itself. Applying a negative layer transform to an
+        // NSImageView in a borderless panel shifts its visual bounds and clips
+        // the extended pointing arm outside the pet window.
+        if facingLeft {
+            frames = frames.map(horizontalMirror)
+            imageView.image = frames.first
+        }
+        imageView.layer?.transform = CATransform3DIdentity
+        return true
+    }
+
+    private func horizontalMirror(_ image: NSImage) -> NSImage {
+        let mirrored = NSImage(size: image.size)
+        mirrored.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let transform = NSAffineTransform()
+        transform.translateX(by: image.size.width, yBy: 0)
+        transform.scaleX(by: -1, yBy: 1)
+        transform.concat()
+        image.draw(in: NSRect(origin: .zero, size: image.size),
+                   from: .zero,
+                   operation: .copy,
+                   fraction: 1)
+        mirrored.unlockFocus()
+        return mirrored
+    }
+
+    @discardableResult
+    func beginDestroyPointing(facingLeft: Bool, completion: @escaping () -> Void) -> Bool {
+        guard beginDestroyAction(named: "point", facingLeft: facingLeft) else { return false }
+        repeatsCurrentAnimation = false
+        animationReachedEnd = completion
+        if frames.count == 1 {
+            animationReachedEnd = nil
+            DispatchQueue.main.async(execute: completion)
+        }
+        return true
+    }
+
     func endAction() {
         guard !isWalking else { return }
+        repeatsCurrentAnimation = true
+        animationReachedEnd = nil
         frameIndex = 0
         frames = idleFrames
         imageView.image = frames.first
+        imageView.layer?.transform = CATransform3DIdentity
     }
 
     func showBubble(_ text: String) {
@@ -328,12 +467,37 @@ final class PetView: NSView {
         }, completionHandler: { [weak self] in self?.bubble.isHidden = true })
     }
 
+    func showDestroyConfirmation() {
+        confirmButton.alphaValue = 0
+        rejectButton.alphaValue = 0
+        confirmButton.isHidden = false
+        rejectButton.isHidden = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            confirmButton.animator().alphaValue = 1
+            rejectButton.animator().alphaValue = 1
+        }
+    }
+
+    func hideDestroyConfirmation() {
+        confirmButton.isHidden = true
+        rejectButton.isHidden = true
+        onConfirmDestroy = nil
+        onRejectDestroy = nil
+    }
+
+    @objc private func confirmDestroySelection() { onConfirmDestroy?() }
+    @objc private func rejectDestroySelection() { onRejectDestroy?() }
+
     override func rightMouseDown(with event: NSEvent) {
         onInteraction?()
         let menu = NSMenu()
         let introduce = NSMenuItem(title: "介绍自己", action: #selector(introduce), keyEquivalent: "")
         introduce.target = self
         menu.addItem(introduce)
+        let destroy = NSMenuItem(title: "摧毁文件", action: #selector(destroyFile), keyEquivalent: "")
+        destroy.target = self
+        menu.addItem(destroy)
         let speak = NSMenuItem(title: "现在说一句", action: #selector(speakNow), keyEquivalent: "")
         speak.target = self
         menu.addItem(speak)
@@ -355,6 +519,7 @@ final class PetView: NSView {
 
     @objc private func speakNow() { onSpeakNow?() }
     @objc private func introduce() { onIntroduce?() }
+    @objc private func destroyFile() { onDestroyFile?() }
     @objc private func togglePause() { onTogglePause?() }
     @objc private func walkNow() { onWalkNow?() }
     @objc private func actionNow() { onActionNow?() }
@@ -362,6 +527,17 @@ final class PetView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         onInteraction?()
+        let point = convert(event.locationInWindow, from: nil)
+        if !confirmButton.isHidden && confirmButton.frame.contains(point) {
+            handledConfirmationClick = true
+            confirmDestroySelection()
+            return
+        }
+        if !rejectButton.isHidden && rejectButton.frame.contains(point) {
+            handledConfirmationClick = true
+            rejectDestroySelection()
+            return
+        }
         dragStartOnScreen = NSEvent.mouseLocation
         windowStartOrigin = window?.frame.origin
         didDrag = false
@@ -376,6 +552,12 @@ final class PetView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if handledConfirmationClick {
+            handledConfirmationClick = false
+            dragStartOnScreen = nil
+            windowStartOrigin = nil
+            return
+        }
         if !didDrag { onPetClick?() }
         dragStartOnScreen = nil
         windowStartOrigin = nil
@@ -383,6 +565,86 @@ final class PetView: NSView {
 }
 
 final class PetPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class TargetingOverlayView: NSView {
+    var onSelect: ((CGPoint) -> Void)?
+    var onCancel: (() -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .crosshair)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        NSCursor.crosshair.set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let quartzPoint = event.cgEvent?.location ?? CGEvent(source: nil)?.location ?? .zero
+        onSelect?(quartzPoint)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { onCancel?() } else { super.keyDown(with: event) }
+    }
+}
+
+final class TargetingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+final class ExplosionView: NSView {
+    private let imageView = NSImageView()
+    private var frames: [NSImage] = []
+    private var index = 0
+    private var timer: Timer?
+    var onFinished: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        addSubview(imageView)
+        if let resources = Bundle.main.resourceURL {
+            frames = (0..<8).compactMap { index in
+                NSImage(contentsOf: resources.appendingPathComponent("cloud-\(index).png"))
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        imageView.frame = bounds
+    }
+
+    func play() {
+        guard !frames.isEmpty else { onFinished?(); return }
+        index = 0
+        imageView.image = frames[0]
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.index += 1
+            if self.index >= self.frames.count {
+                timer.invalidate()
+                self.timer = nil
+                self.onFinished?()
+            } else {
+                self.imageView.image = self.frames[self.index]
+            }
+        }
+    }
+}
+
+final class ExplosionPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -398,6 +660,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var actionEndTimer: Timer?
     private var inactivityTimer: Timer?
     private var introductionTimer: Timer?
+    private var destroySequenceTimer: Timer?
+    private var targetingPanels: [TargetingPanel] = []
+    private var explosionPanel: ExplosionPanel?
+    private var destroySequenceActive = false
     private var paused = false
     private var recentClickCount = 0
     private var lastClickAt = Date.distantPast
@@ -428,6 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         petView.onPetClick = { [weak self] in self?.respondToClick() }
         petView.onInteraction = { [weak self] in self?.scheduleInactivityReminder() }
         petView.onIntroduce = { [weak self] in self?.introducePet() }
+        petView.onDestroyFile = { [weak self] in self?.beginDestroyFileSelection() }
         panel.contentView = petView
         panel.orderFrontRegardless()
 
@@ -443,7 +710,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleNextSpeech() {
         speechTimer?.invalidate()
         guard !paused else { return }
-        let interval = intervalFromEnvironment("PET_SPEECH_INTERVAL_SECONDS", fallback: 15 * 60)
+        let interval = intervalFromEnvironment("PET_SPEECH_INTERVAL_SECONDS", fallback: 10 * 60)
         speechTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             self?.speak()
             self?.scheduleNextSpeech()
@@ -452,7 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func scheduleNextWalk() {
         walkTimer?.invalidate()
-        let interval = intervalFromEnvironment("PET_WALK_INTERVAL_SECONDS", fallback: 45 * 60)
+        let interval = intervalFromEnvironment("PET_WALK_INTERVAL_SECONDS", fallback: 30 * 60)
         walkTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             self?.walkRandomly()
             self?.scheduleNextWalk()
@@ -461,7 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func scheduleNextAction() {
         actionTimer?.invalidate()
-        let interval = intervalFromEnvironment("PET_ACTION_INTERVAL_SECONDS", fallback: 30 * 60)
+        let interval = intervalFromEnvironment("PET_ACTION_INTERVAL_SECONDS", fallback: 20 * 60)
         actionTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             self?.performRandomAction()
             self?.scheduleNextAction()
@@ -472,12 +739,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inactivityTimer?.invalidate()
         let interval = intervalFromEnvironment("PET_INACTIVITY_INTERVAL_SECONDS", fallback: 30 * 60)
         inactivityTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-            self?.showBubble("你是不是忘记我了？", duration: 5.2)
-            self?.scheduleInactivityReminder()
+            guard let self else { return }
+            if !self.destroySequenceActive {
+                self.showBubble("你是不是忘记我了？", duration: 5.2)
+            }
+            self.scheduleInactivityReminder()
         }
     }
 
     private func performRandomAction() {
+        guard !destroySequenceActive else { return }
         guard movementTimer == nil, let action = petView.beginRandomAction() else { return }
         showContextPhrase(actionPhrases[action] ?? idlePhrases)
         actionEndTimer?.invalidate()
@@ -488,6 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func speak() {
+        guard !destroySequenceActive else { return }
         guard let phrase = idlePhrases.randomElement() else { return }
         showBubble(phrase, duration: 5.2)
     }
@@ -506,6 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func introducePet() {
+        guard !destroySequenceActive else { return }
         introductionTimer?.invalidate()
         hideTimer?.invalidate()
         actionEndTimer?.invalidate()
@@ -532,6 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func respondToClick() {
+        guard !destroySequenceActive else { return }
         let now = Date()
         recentClickCount = now.timeIntervalSince(lastClickAt) < 1.4 ? recentClickCount + 1 : 1
         lastClickAt = now
@@ -539,7 +813,326 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showBubble(clickPhrases[index], duration: 3.4)
     }
 
+    private func beginDestroyFileSelection() {
+        guard !destroySequenceActive else { return }
+        destroySequenceActive = true
+        actionEndTimer?.invalidate()
+        introductionTimer?.invalidate()
+        hideTimer?.invalidate()
+        movementTimer?.invalidate()
+        movementTimer = nil
+        petView.endWalking()
+        petView.endAction()
+        petView.showBubble("瞄准一个桌面文件，按 Esc 取消")
+        showTargetingOverlays()
+    }
+
+    private func showTargetingOverlays() {
+        closeTargetingOverlays()
+        NSApp.activate(ignoringOtherApps: true)
+        for screen in NSScreen.screens {
+            let overlay = TargetingPanel(contentRect: screen.frame,
+                                         styleMask: [.borderless],
+                                         backing: .buffered,
+                                         defer: false)
+            overlay.isOpaque = false
+            overlay.backgroundColor = NSColor.black.withAlphaComponent(0.012)
+            overlay.hasShadow = false
+            overlay.level = .screenSaver
+            overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            let view = TargetingOverlayView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.012).cgColor
+            view.onSelect = { [weak self] point in self?.targetingDidSelect(quartzPoint: point) }
+            view.onCancel = { [weak self] in self?.cancelDestroySelection(message: "这次先放过它……") }
+            overlay.contentView = view
+            overlay.acceptsMouseMovedEvents = true
+            overlay.makeKeyAndOrderFront(nil)
+            overlay.makeFirstResponder(view)
+            overlay.invalidateCursorRects(for: view)
+            targetingPanels.append(overlay)
+        }
+        NSCursor.crosshair.set()
+    }
+
+    private func closeTargetingOverlays() {
+        targetingPanels.forEach { $0.orderOut(nil); $0.close() }
+        targetingPanels.removeAll()
+        NSCursor.arrow.set()
+    }
+
+    private func cancelDestroySelection(message: String? = nil) {
+        closeTargetingOverlays()
+        destroySequenceTimer?.invalidate()
+        destroySequenceTimer = nil
+        petView.hideDestroyConfirmation()
+        petView.endAction()
+        petView.endWalking()
+        destroySequenceActive = false
+        if let message { showBubble(message, duration: 3.2) } else { petView.hideBubble() }
+    }
+
+    private func targetingDidSelect(quartzPoint: CGPoint) {
+        closeTargetingOverlays()
+        guard AXIsProcessTrusted() else {
+            destroySequenceActive = false
+            requestAccessibilityPermission()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self else { return }
+            guard let target = self.desktopTarget(at: quartzPoint) else {
+                self.cancelDestroySelection(message: "这里只能摧毁桌面上的文件或文件夹！")
+                return
+            }
+            self.moveToDestroyTarget(target, fallbackQuartzPoint: quartzPoint)
+        }
+    }
+
+    private func requestAccessibilityPermission() {
+        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
+        showBubble("请先允许我识别桌面文件！", duration: 5.2)
+        let alert = NSAlert()
+        alert.messageText = "需要辅助功能权限"
+        alert.informativeText = "请在“系统设置 → 隐私与安全性 → 辅助功能”中允许塔一宿（大将）桌面宠物。授权后再次选择“摧毁文件”。"
+        alert.addButton(withTitle: "知道了")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    private func desktopTarget(at quartzPoint: CGPoint) -> DesktopDestroyTarget? {
+        let systemWide = AXUIElementCreateSystemWide()
+        var hitElement: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(quartzPoint.x), Float(quartzPoint.y), &hitElement) == .success,
+              let hitElement,
+              let url = fileURL(from: hitElement) else { return nil }
+
+        let fileURL = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.standardizedFileURL.resolvingSymlinksInPath(),
+              fileURL.deletingLastPathComponent().path == desktop.path,
+              let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey]),
+              values.isRegularFile == true || values.isDirectory == true else { return nil }
+        return DesktopDestroyTarget(url: fileURL, frame: accessibilityFrame(from: hitElement))
+    }
+
+    private func accessibilityFrame(from element: AXUIElement) -> NSRect? {
+        var current: AXUIElement? = element
+        for _ in 0..<8 {
+            guard let node = current else { break }
+            var positionValue: CFTypeRef?
+            var sizeValue: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, kAXPositionAttribute as CFString, &positionValue) == .success,
+               AXUIElementCopyAttributeValue(node, kAXSizeAttribute as CFString, &sizeValue) == .success,
+               let positionValue, let sizeValue,
+               CFGetTypeID(positionValue) == AXValueGetTypeID(),
+               CFGetTypeID(sizeValue) == AXValueGetTypeID() {
+                var position = CGPoint.zero
+                var size = CGSize.zero
+                if AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
+                   AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+                   size.width > 1, size.height > 1 {
+                    let primaryTop = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+                        ?? NSScreen.main?.frame.maxY ?? 0
+                    return NSRect(x: position.x,
+                                  y: primaryTop - position.y - size.height,
+                                  width: size.width,
+                                  height: size.height)
+                }
+            }
+            var parentValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentValue) == .success,
+                  let parentValue else { break }
+            current = unsafeBitCast(parentValue, to: AXUIElement.self)
+        }
+        return nil
+    }
+
+    private func fileURL(from element: AXUIElement) -> URL? {
+        var current: AXUIElement? = element
+        for _ in 0..<8 {
+            guard let node = current else { break }
+            for attribute in [kAXURLAttribute as String, kAXDocumentAttribute as String] {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success {
+                    if let url = value as? URL, url.isFileURL { return url }
+                    if let text = value as? String {
+                        if let url = URL(string: text), url.isFileURL { return url }
+                        if text.hasPrefix("/") { return URL(fileURLWithPath: text) }
+                    }
+                }
+            }
+            var parentValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentValue) == .success,
+                  let parentValue else { break }
+            current = unsafeBitCast(parentValue, to: AXUIElement.self)
+        }
+        return nil
+    }
+
+    private func appKitPoint(fromQuartz point: CGPoint) -> NSPoint {
+        let primaryTop = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.maxY
+            ?? NSScreen.main?.frame.maxY ?? 0
+        return NSPoint(x: point.x, y: primaryTop - point.y)
+    }
+
+    private func moveToDestroyTarget(_ target: DesktopDestroyTarget, fallbackQuartzPoint: CGPoint) {
+        let url = target.url
+        let targetPoint = target.frame.map { NSPoint(x: $0.midX, y: $0.midY) }
+            ?? appKitPoint(fromQuartz: fallbackQuartzPoint)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(targetPoint) }) ?? panel.screen ?? NSScreen.main
+        guard let screen else { cancelDestroySelection(message: "我找不到这个文件在哪块屏幕上！"); return }
+        let visible = screen.visibleFrame
+        let placeOnLeft = targetPoint.x - visible.minX >= 335
+        let facingLeft = !placeOnLeft
+        var destination = panel.frame.origin
+        destination.x = placeOnLeft ? targetPoint.x - 330 : targetPoint.x - 92
+        destination.y = targetPoint.y - 112
+        destination.x = min(max(destination.x, visible.minX), visible.maxX - panel.frame.width)
+        destination.y = min(max(destination.y, visible.minY), visible.maxY - panel.frame.height)
+
+        movePet(to: destination) { [weak self] in
+            guard let self else { return }
+            let started = self.petView.beginDestroyPointing(facingLeft: facingLeft) { [weak self] in
+                self?.confirmDestroy(url: url, targetPoint: targetPoint, targetFrame: target.frame, facingLeft: facingLeft)
+            }
+            if !started {
+                self.confirmDestroy(url: url, targetPoint: targetPoint, targetFrame: target.frame, facingLeft: facingLeft)
+            }
+        }
+    }
+
+    private func movePet(to destination: NSPoint, completion: @escaping () -> Void) {
+        let start = panel.frame.origin
+        let dx = destination.x - start.x
+        let dy = destination.y - start.y
+        guard hypot(dx, dy) > 3 else { completion(); return }
+        petView.beginWalking(deltaX: dx, deltaY: dy)
+        let duration = min(5.0, max(1.2, Double(hypot(dx, dy) / 190)))
+        let began = Date()
+        movementTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let progress = min(1, Date().timeIntervalSince(began) / duration)
+            let eased = progress * progress * (3 - 2 * progress)
+            self.panel.setFrameOrigin(NSPoint(x: start.x + dx * eased, y: start.y + dy * eased))
+            if progress >= 1 {
+                timer.invalidate()
+                self.movementTimer = nil
+                self.petView.endWalking()
+                completion()
+            }
+        }
+    }
+
+    private func confirmDestroy(url: URL, targetPoint: NSPoint, targetFrame: NSRect?, facingLeft: Bool) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            cancelDestroySelection(message: "咦？它已经不见了！")
+            return
+        }
+        showBubble("oi, 就是这个吧！", duration: 30)
+        petView.onConfirmDestroy = { [weak self] in
+            guard let self else { return }
+            self.petView.hideDestroyConfirmation()
+            self.performConfirmedDestroy(url: url, targetPoint: targetPoint, targetFrame: targetFrame, facingLeft: facingLeft)
+        }
+        petView.onRejectDestroy = { [weak self] in
+            guard let self else { return }
+            self.petView.hideDestroyConfirmation()
+            self.cancelDestroySelection(message: "这次先放过它……")
+        }
+        petView.showDestroyConfirmation()
+    }
+
+    private func performConfirmedDestroy(url: URL, targetPoint: NSPoint, targetFrame: NSRect?, facingLeft: Bool) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            cancelDestroySelection(message: "咦？它已经不见了！")
+            return
+        }
+        petView.hideBubble()
+        alignKickFoot(with: targetPoint, targetFrame: targetFrame, facingLeft: facingLeft)
+        petView.beginDestroyAction(named: "kick", facingLeft: facingLeft)
+        destroySequenceTimer?.invalidate()
+        destroySequenceTimer = Timer.scheduledTimer(withTimeInterval: 1.65, repeats: false) { [weak self] _ in
+            self?.trashTarget(url: url, targetPoint: targetPoint)
+        }
+    }
+
+    private func alignKickFoot(with targetPoint: NSPoint, targetFrame: NSRect?, facingLeft: Bool) {
+        // kick-3/kick-4 reach their contact pose at approximately (173, 78)
+        // in the 192 × 208 sprite. Convert that toe point into the PetView's
+        // image frame, mirroring it when the target is on the left. The toe
+        // meets the near edge of a desktop icon instead of entering its center,
+        // leaving the pet's body outside the mushroom-cloud area.
+        let toeXInPanel: CGFloat = facingLeft ? 133 : 287
+        let toeYInPanel: CGFloat = 138
+        let targetNearEdgeX: CGFloat
+        if let targetFrame {
+            let contactOverlap: CGFloat = 20
+            targetNearEdgeX = facingLeft
+                ? targetFrame.maxX - contactOverlap
+                : targetFrame.minX + contactOverlap
+        } else {
+            targetNearEdgeX = targetPoint.x
+        }
+        let origin = NSPoint(x: targetNearEdgeX - toeXInPanel,
+                             y: targetPoint.y - toeYInPanel)
+        panel.setFrameOrigin(origin)
+    }
+
+    private func trashTarget(url: URL, targetPoint: NSPoint) {
+        do {
+            var resultingURL: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+            petView.endAction()
+            playExplosion(at: targetPoint)
+        } catch {
+            cancelDestroySelection(message: "踢不动！没能移入废纸篓。")
+        }
+    }
+
+    private func playExplosion(at targetPoint: NSPoint) {
+        // Keep the blast compact so it reads as an effect at the file icon,
+        // rather than competing with the 420 × 285 pet artwork.
+        let size = NSSize(width: 150, height: 165)
+        let origin = NSPoint(x: targetPoint.x - size.width / 2, y: targetPoint.y - size.height * 0.28)
+        let effectPanel = ExplosionPanel(contentRect: NSRect(origin: origin, size: size),
+                                         styleMask: [.borderless, .nonactivatingPanel],
+                                         backing: .buffered,
+                                         defer: false)
+        effectPanel.isOpaque = false
+        effectPanel.backgroundColor = .clear
+        effectPanel.hasShadow = false
+        effectPanel.level = .floating
+        effectPanel.ignoresMouseEvents = true
+        effectPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        let effectView = ExplosionView(frame: NSRect(origin: .zero, size: size))
+        effectPanel.contentView = effectView
+        explosionPanel = effectPanel
+        effectView.onFinished = { [weak self, weak effectPanel] in
+            effectPanel?.orderOut(nil)
+            effectPanel?.close()
+            self?.explosionPanel = nil
+            self?.playDestroyCelebration()
+        }
+        // Keep the explosion above desktop content but always below the pet.
+        effectPanel.level = panel.level
+        effectPanel.order(.below, relativeTo: panel.windowNumber)
+        effectView.play()
+    }
+
+    private func playDestroyCelebration() {
+        petView.beginAction(named: "jumping")
+        destroySequenceTimer?.invalidate()
+        destroySequenceTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.petView.endAction()
+            self.destroySequenceActive = false
+            self.destroySequenceTimer = nil
+        }
+    }
+
     private func walkRandomly() {
+        guard !destroySequenceActive else { return }
         guard movementTimer == nil, let screen = panel.screen ?? NSScreen.main else { return }
         actionEndTimer?.invalidate()
         petView.endAction()
@@ -585,6 +1178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func togglePause() {
+        guard !destroySequenceActive else { return }
         paused.toggle()
         if paused {
             speechTimer?.invalidate()
